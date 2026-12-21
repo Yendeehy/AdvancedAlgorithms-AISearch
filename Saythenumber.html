@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Say the Number</title>
+
+    <script src="https://cdn.jsdelivr.net/npm/p5@2.3.2/lib/p5.js"></script>
+    <script src="https://unpkg.com/ml5@1/dist/ml5.min.js"></script>
+
+    <style>
+        :root {
+            --bg: #d6a2bf;
+            --card: #fffdf8;
+            --text: #4a4a68;
+            --muted: #8a8aa8;
+            --line: #cfe4f7;       
+            --accent: #b9ddf5;
+            --good: #3f8f6b;
+            --good-bg: #d9f3e5;
+            --bad: #b5546a;
+            --bad-bg: #fde0e6;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px 16px;
+            background: var(--bg) !important;
+            color: var(--text);
+            font-family: "Comic Sans MS", "Comic Sans", "Chalkboard SE", cursive;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 720px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            padding: 32px;
+            background: var(--card);
+            border: 3px solid var(--line);
+            border-radius: 28px;
+            box-shadow: 0 8px 24px rgba(120, 140, 180, 0.15);
+            text-align: center;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 1.3rem;
+            font-weight: 600;
+            color: var(--muted);
+            text-align: left;
+        }
+
+        #numberfeed {
+            font-size: 11rem;
+            font-weight: 700;
+            line-height: 1.1;
+            margin: 0;
+            font-variant-numeric: tabular-nums;
+        }
+
+        #numberguess {
+            font-size: 1.3rem;
+            color: var(--muted);
+            min-height: 1.4em;
+        }
+
+        #results {
+            padding: 14px;
+            border-radius: 16px;
+            font-size: 1.5rem;
+            min-height: 3em;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid var(--line);
+            color: var(--muted);
+            transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+        }
+        #results.correct { background: var(--good-bg); color: var(--good); border-color: var(--good); }
+        #results.wrong   { background: var(--bad-bg);  color: var(--bad);  border-color: var(--bad); }
+
+        /* animated tick: the circle draws first, then the check mark */
+        .tick { width: 44px; height: 44px; margin-right: 12px; flex-shrink: 0; }
+        .tick circle, .tick path {
+            fill: none;
+            stroke: var(--good);
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
+        .tick circle {
+            stroke-width: 4;
+            stroke-dasharray: 151;
+            stroke-dashoffset: 151;
+            animation: draw 0.5s ease forwards;
+        }
+        .tick path {
+            stroke-width: 5;
+            stroke-dasharray: 40;
+            stroke-dashoffset: 40;
+            animation: draw 0.35s ease 0.45s forwards;
+        }
+        @keyframes draw { to { stroke-dashoffset: 0; } }
+
+        button {
+            width: 100%;
+            padding: 14px 18px;
+            font-size: 1.3rem;
+            font-weight: 400;
+            font-family: inherit;
+            color: var(--text);
+            background: var(--accent);
+            border: 2px solid var(--line);
+            border-radius: 16px;
+            cursor: pointer;
+            transition: background-color 0.2s, opacity 0.2s;
+        }
+        button:hover:not(:disabled) { opacity: 0.9; }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
+        button.active { background: var(--bad-bg); color: var(--bad); border-color: var(--bad-bg); }
+    </style>
+</head>
+<body>
+    <main class="container">
+        <h1>Say the number</h1>
+        <div id="numberfeed">…</div>
+        <div id="numberguess">Loading model…</div>
+        <div id="results">Say the number you see</div>
+        <button id="listenbtn" disabled>Start listening</button>
+    </main>
+
+    <script>
+        // global variables
+        let classifier;
+        const words = [
+            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"
+        ];
+
+        let targetNumber = null;        // the digit currently on screen
+        let locked = false;             // becomes true when the answered digit is correct
+        let lastJudged = 0;             // shows when the last judged digit was
+        const COOLDOWN_MS = 1200;       // prevents the same word being checked multiple times
+
+        const feedEl    = document.getElementById("numberfeed");
+        const guessEl   = document.getElementById("numberguess");
+        const resultsEl = document.getElementById("results");
+        const listenBtn = document.getElementById("listenbtn");
+        let listening = false;          // true while the microphone is being classified
+
+        // constant for tick animation generation
+    const TICK_SVG = [
+        '<svg class="tick" viewBox="0 0 52 52" aria-hidden="true">',
+        '<circle cx="26" cy="26" r="24"></circle>',
+        '<path d="M14 27 l8 8 l16 -17"></path>',
+        '</svg>'
+    ].join('');
+
+        // p5 setup
+        async function setup() {
+            noCanvas();   // web app doesnt need a canvas
+
+            let options = { probabilityThreshold: 0.7 };
+            classifier = await ml5.soundClassifier("SpeechCommands18w", options);
+
+            guessEl.textContent = "Model ready. Press Start listening.";
+            newNumber();
+            listenBtn.disabled = false;   // only enable once the model has loaded
+        }
+
+        // listening
+        function startListening() {
+            // classify the microphone input
+            if (typeof classifier.classifyStart === "function") {
+                classifier.classifyStart(gotResult); // call gotResult
+            } else {
+                classifier.classify(gotResult);
+            }
+            listening = true;
+            lastJudged = Date.now();
+            listenBtn.textContent = "Stop listening";
+            listenBtn.classList.add("active");
+            guessEl.textContent = "Listening…";
+        }
+
+        function stopListening() {
+            if (typeof classifier.classifyStop === "function") {
+                classifier.classifyStop();
+            }
+            listening = false;
+            listenBtn.textContent = "Start listening";
+            listenBtn.classList.remove("active");
+            guessEl.textContent = "Paused. Press Start listening.";
+        }
+
+        listenBtn.addEventListener("click", () => {
+            if (listening) stopListening();
+            else startListening();
+        });
+
+        // Accepts results from the classifier
+        function gotResult(a, b) {
+            if (!listening) return;
+            const results = Array.isArray(a) ? a : b;
+            if (!results || results.length === 0) return;
+
+            const label = results[0].label;
+            if (label === "_background_noise_") return;
+
+            const spoken = words.indexOf(label);
+            if (spoken === -1) {                         // "up", "yes", "_unknown_" etc.
+                guessEl.textContent = 'Heard: "' + label + '" (not a digit)';
+                return;
+            }
+
+            judge(spoken, label); //calls judge if only a digit was spoken 
+        }
+
+        // judging 
+        function judge(spoken, label) {
+            const now = Date.now();
+            if (locked || now - lastJudged < COOLDOWN_MS) return;
+            lastJudged = now;
+
+            guessEl.textContent = 'Heard: "' + label + '" (' + spoken + ')';
+
+            if (spoken === targetNumber) {
+                resultsEl.innerHTML = TICK_SVG + "<span>Correct!</span>";   // tick animates when inserted
+                resultsEl.className = "correct";
+                locked = true;
+                setTimeout(newNumber, 1500);             // move on automatically
+            } else {
+                resultsEl.textContent = 'Not quite, that was ' + spoken + '. Try again.';
+                resultsEl.className = "wrong";
+            }
+        }
+
+        // new number 
+        function newNumber() {
+            let next;
+            do { next = floor(random(10)); }                // 0-9
+            while (next === targetNumber);                  // avoid repeating the same digit
+
+            targetNumber = next;
+            locked = false;
+            lastJudged = Date.now();                        // ignore the tail of the previous word
+
+            feedEl.textContent = targetNumber;
+            resultsEl.textContent = "Say the number you see";
+            resultsEl.className = "";
+        }
+    </script>
+</body>
+</html>
+
